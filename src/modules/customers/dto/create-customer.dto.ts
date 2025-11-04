@@ -1,6 +1,7 @@
 import { IsString, IsEmail, IsOptional, IsEnum, IsBoolean } from 'class-validator';
 import { CustomerType } from '../entities/customer.entity';
 import { Country } from '../../../common/enums/country.enum';
+import { IsTrnValid } from '../../../common/validators/trn.validator';
 
 export class CreateCustomerDto {
   @IsString()
@@ -15,6 +16,7 @@ export class CreateCustomerDto {
 
   @IsOptional()
   @IsString()
+  @IsTrnValid()
   taxRegistrationNumber?: string;
 
   @IsOptional()

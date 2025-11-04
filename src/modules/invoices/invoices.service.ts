@@ -1,8 +1,12 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Invoice } from './entities/invoice.entity';
 import { InvoiceItem } from './entities/invoice-item.entity';
+import { Customer } from '../customers/entities/customer.entity';
+import { Company } from '../companies/entities/company.entity';
+import { ExchangeRateService } from '../../common/services/exchange-rate.service';
+import { InvoiceNumberService } from './services/invoice-number.service';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
 import { AccountingService } from '../accounting/accounting.service';
@@ -14,20 +18,51 @@ export class InvoicesService {
     private invoiceRepository: Repository<Invoice>,
     @InjectRepository(InvoiceItem)
     private invoiceItemRepository: Repository<InvoiceItem>,
+    @InjectRepository(Customer)
+    private customerRepository: Repository<Customer>,
+    @InjectRepository(Company)
+    private companyRepository: Repository<Company>,
     private accountingService: AccountingService,
+    private exchangeRateService: ExchangeRateService,
+    private invoiceNumberService: InvoiceNumberService,
   ) {}
 
   async create(createInvoiceDto: CreateInvoiceDto, companyId: string, userId: string) {
-    // Generate invoice number
-    const invoiceNumber = await this.generateInvoiceNumber(companyId);
-    
+    // Load related company and customer
+    const company = await this.companyRepository.findOne({ where: { id: companyId } });
+    if (!company) throw new NotFoundException('Company not found');
+
+    const customer = await this.customerRepository.findOne({ where: { id: createInvoiceDto.customerId } });
+    if (!customer) throw new NotFoundException('Customer not found');
+
+    // Get next invoice number from sequence
+    const { sequenceNumber, invoiceNumber } = await this.invoiceNumberService.getNextInvoiceNumber(companyId);
+
     // Calculate totals
     const { subtotal, taxTotal, total } = this.calculateTotals(createInvoiceDto);
+
+    // Determine exchange rate and AED total
+    const exchangeRate = await this.exchangeRateService.getRate(createInvoiceDto.currency, 'AED');
+    const totalAed = Number((total * exchangeRate).toFixed(2));
+
+    // Determine invoice type (full vs simplified) per UAE rules (AED 10,000 threshold) and customer type
+    const InvoiceType = (await import('./entities/invoice.entity')).InvoiceType;
+    let invoiceType = InvoiceType.SIMPLIFIED;
+    if (totalAed >= 10000 || customer.customerType === 'business' || (company.isVatRegistered && !!customer.taxRegistrationNumber)) {
+      invoiceType = InvoiceType.FULL;
+    }
+
+    // If full invoice, ensure customer's TRN is present when required
+    if (invoiceType === InvoiceType.FULL && company.isVatRegistered && !customer.taxRegistrationNumber) {
+      throw new BadRequestException('Full tax invoice requires buyer TRN when company is VAT registered');
+    }
 
     const invoice = this.invoiceRepository.create({
       companyId,
       invoiceNumber: invoiceNumber,
+      sequenceNumber: sequenceNumber,
       customerId: createInvoiceDto.customerId,
+      invoiceType: invoiceType,
       issueDate: new Date(createInvoiceDto.issueDate),
       dueDate: new Date(createInvoiceDto.dueDate),
       supplyDate: new Date(createInvoiceDto.issueDate),
@@ -35,7 +70,8 @@ export class InvoicesService {
       subtotalAmount: subtotal,
       taxAmount: taxTotal,
       totalAmount: total,
-      totalAmountAed: total,
+      totalAmountAed: totalAed,
+      exchangeRate: exchangeRate,
       discountAmount: createInvoiceDto.discountTotal || 0,
       notesEn: createInvoiceDto.notesEn,
       notesAr: createInvoiceDto.notesAr,
@@ -138,8 +174,16 @@ export class InvoicesService {
   }
 
   private async generateInvoiceNumber(companyId: string): Promise<string> {
+    // Simple resilient generator: try next numbers until save succeeds.
     const count = await this.invoiceRepository.count({ where: { companyId } });
-    return `INV-${String(count + 1).padStart(4, '0')}`;
+    const base = count + 1;
+    for (let i = 0; i < 5; i++) {
+      const candidate = `INV-${String(base + i).padStart(4, '0')}`;
+      const exists = await this.invoiceRepository.findOne({ where: { companyId, invoiceNumber: candidate } });
+      if (!exists) return candidate;
+    }
+    // Fallback: timestamp
+    return `INV-${Date.now()}`;
   }
 
   async markAsSent(id: string, companyId: string) {

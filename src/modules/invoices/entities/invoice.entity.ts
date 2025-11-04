@@ -29,6 +29,9 @@ export class Invoice extends BaseEntity {
   @Column({ name: 'invoice_number', length: 50 })
   invoiceNumber: string;
 
+  @Column({ name: 'sequence_number', type: 'bigint' })
+  sequenceNumber: number;
+
   @Column({ name: 'invoice_type', type: 'enum', enum: InvoiceType })
   invoiceType: InvoiceType;
 

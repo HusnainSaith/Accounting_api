@@ -1,4 +1,5 @@
 import { IsString, IsOptional, IsEmail, IsUrl } from 'class-validator';
+import { IsTrnValid } from '../../../common/validators/trn.validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 export class UpdateCompanyDto {
@@ -20,6 +21,7 @@ export class UpdateCompanyDto {
   @ApiProperty({ description: 'Tax Registration Number', example: '123456789012345', required: false })
   @IsOptional()
   @IsString()
+  @IsTrnValid()
   taxRegistrationNumber?: string;
 
   @ApiProperty({ description: 'Company address', example: '123 Business St, Dubai, UAE', required: false })
